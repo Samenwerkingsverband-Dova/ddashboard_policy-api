@@ -1,12 +1,12 @@
 
 import logging
 
-import jwt
 from pydantic import BaseModel, field_validator
 from typing import Union, Optional
-from fastapi import Header
+from fastapi import Header, Request
 from db_helper import db_helper
 from fastapi import HTTPException
+from authorization.jwt_auth import TokenError, verify_authorization_header
 
 class ACL(BaseModel):
     is_admin: bool
@@ -27,13 +27,13 @@ class User(BaseModel):
     acl: ACL
 
 def get_user_acl(cur, token):
-    encoded_token = token.split(" ")[1]
-    # Verification is performed by kong (reverse proxy), 
-    # therefore token is not verified for a second time so that the secret is only stored there.
-    result = jwt.decode(encoded_token, options={"verify_signature": False})
-    return query_acl(cur, result["email"]), result["email"]
+    result = verify_authorization_header(token)
+    email = result["email"]
+    return query_acl(cur, email), email
 
-async def get_current_user(authorization: Union[str, None] = Header(None)):
+async def get_current_user(request: Request, authorization: Union[str, None] = Header(None)):
+    if "jwt" in request.query_params:
+        raise HTTPException(401, "invalid authorization.")
     if not authorization:
         raise HTTPException(401, "authorization header missing.")
     with db_helper.get_resource() as (cur, _):
@@ -44,6 +44,8 @@ async def get_current_user(authorization: Union[str, None] = Header(None)):
                 token=authorization,
                 acl=result
             )
+        except TokenError:
+            raise HTTPException(401, "invalid authorization.")
         except HTTPException as e:
             logging.warning(f"HTTPException while retrieving user ACL: {e.detail}")
             raise e
